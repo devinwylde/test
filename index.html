@@ -165,27 +165,35 @@
     // =======================================================
     // PLAYERS
     // =======================================================
-    function renderPlayers(players){
-      const list=document.getElementById('playersList');
-      const count=document.getElementById('playerCount');
-      list.innerHTML='';
-      count.textContent=`${players.length} Online`;
-      players.forEach(p=>{
-        const team=p.team||'No Team';
-        const color=getTeamColor(team);
-        const face=`https://minotar.net/helm/${encodeURIComponent(p.name)}/24.png`;
-        const li=document.createElement('li');
-        li.className=`${color} p-2 rounded-lg flex items-center space-x-2 shadow hover:shadow-md transition-all duration-200 text-sm`;
-        li.innerHTML=`
-          <img src="${face}" alt="${p.name}" class="w-6 h-6 rounded-md border border-gray-600">
-          <div class="flex justify-between w-full">
-            <span class="font-medium truncate">${p.name}</span>
-            <span class="text-xs text-gray-300">${team}</span>
-          </div>`;
-        list.appendChild(li);
-      });
-      makePlayersCollapsible();
-    }
+    function renderPlayers(players) {
+  const list = document.getElementById('playersList');
+  const count = document.getElementById('playerCount');
+  
+  // Only include players who are online
+  const onlinePlayers = players.filter(p => p.online);
+  
+  list.innerHTML = '';
+  count.textContent = `${onlinePlayers.length} Online`;
+  
+  onlinePlayers.forEach(p => {
+    const team = p.team || 'No Team';
+    const color = getTeamColor(team);
+    const face = `https://minotar.net/helm/${encodeURIComponent(p.name)}/24.png`;
+    
+    const li = document.createElement('li');
+    li.className = `${color} p-2 rounded-lg flex items-center space-x-2 shadow hover:shadow-md transition-all duration-200 text-sm`;
+    li.innerHTML = `
+      <img src="${face}" alt="${p.name}" class="w-6 h-6 rounded-md border border-gray-600">
+      <div class="flex justify-between w-full">
+        <span class="font-medium truncate">${p.name}</span>
+        <span class="text-xs text-gray-300">${team}</span>
+      </div>`;
+      
+    list.appendChild(li);
+  });
+  
+  makePlayersCollapsible();
+}
 
     // =======================================================
     // TABS
@@ -322,7 +330,7 @@
     Crimson: 'bg-red-700',
     Bronze: 'bg-yellow-800',
     Golden: 'bg-yellow-500',
-    Lime: 'bg-lime-600',
+    Lime: 'bg-green-400',
     Green: 'bg-green-700',
     Blue: 'bg-blue-700',
     Violet: 'bg-purple-700',
@@ -338,7 +346,7 @@ function getTeamTextColor(t) {
     Crimson: 'text-red-500',
     Bronze: 'text-yellow-700',
     Golden: 'text-yellow-400',
-    Lime: 'text-lime-500',
+    Lime: 'text-green-300',
     Green: 'text-green-500',
     Blue: 'text-blue-500',
     Violet: 'text-purple-500',
