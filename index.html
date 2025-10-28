@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http:;
+               connect-src 'self' wss://quickscore.fly.dev;">
+  <title>Craft Cup Quickscore</title>
+  <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+  <style>
+    @keyframes fadeIn { from { opacity:0; transform:translateY(4px);} to {opacity:1; transform:translateY(0);} }
+    .animate-fadeIn { animation: fadeIn 0.3s ease-in; }
+    .collapsed { max-height: 160px; overflow: hidden; }
+
+    /* Loading screen */
+    #loadingScreen {
+      position: fixed;
+      inset: 0;
+      background: rgba(15,15,15,0.95);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+      color: white;
+      transition: opacity 0.5s ease, visibility 0.5s ease;
+    }
+    #loadingSpinner {
+      border: 4px solid #555;
+      border-top: 4px solid #9333ea;
+      border-radius: 50%;
+      width: 48px;
+      height: 48px;
+      animation: spin 1s linear infinite;
+      margin-bottom: 1rem;
+    }
+    @keyframes spin { 100% { transform: rotate(360deg); } }
+  </style>
+</head>
+<body class="bg-gray-900 text-gray-100 font-sans min-h-screen flex flex-col">
+
+  <!-- Loading Screen -->
+  <div id="loadingScreen">
+    <div id="loadingSpinner"></div>
+    <p class="text-gray-300 text-lg font-semibold">Connecting to QuickScore...</p>
+  </div>
+
+  <header class="bg-gradient-to-r from-purple-600 to-blue-600 shadow-lg p-6 text-center">
+    <h1 class="text-4xl font-extrabold tracking-wide">The Craft Cup</h1>
+    <p class="text-sm mt-2 text-gray-200">Live Tracking and Scoring</p>
+  </header>
+
+  <main class="flex-grow container mx-auto p-6 space-y-6">
+    <!-- Players -->
+    <section class="bg-gray-800 p-4 rounded-2xl shadow-xl border border-gray-700">
+      <div class="flex items-center justify-between mb-3 border-b border-gray-600 pb-2">
+        <h2 class="text-2xl font-bold">Players Online</h2>
+        <span id="playerCount" class="text-gray-300 font-semibold"></span>
+      </div>
+      <ul id="playersList" class="grid sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3"></ul>
+    </section>
+
+    <!-- Tabs -->
+    <div class="flex space-x-2 mb-4 border-b border-gray-700" id="tabList"></div>
+
+    <!-- Content -->
+    <div id="tabContent" class="space-y-6"></div>
+  </main>
+
+  <footer class="bg-gray-800 p-4 text-center text-gray-400 text-sm">
+    The Craft Cup - QuickScore Web Client
+  </footer>
+
+  <script>
+    const ws = new WebSocket(`wss://quickscore.fly.dev/ws/web`);
+    let logsData = {};      // { gameCode: [logEntries] }
+    let playerTeams = {};   // from PLAYERS messages
+    let currentTab = null;
+    const loading = document.getElementById('loadingScreen');
+
+    ws.addEventListener('open',()=>{
+      console.log('%c[QuickScore] Connected','color:lime');
+    });
+
+    ws.addEventListener('close',()=>{
+      console.log('%c[QuickScore] Disconnected','color:tomato');
+      loading.querySelector('p').textContent = 'Disconnected. Attempting to reconnect...';
+    });
+
+    ws.addEventListener('message', (event)=>{
+      if(event.data==='PING') return;
+      let data; try{data=JSON.parse(event.data);}catch{return;}
+      if(loading) loading.style.opacity = '0', loading.style.visibility = 'hidden';
+
+      switch(data.type){
+        case 'PLAYERS':
+          renderPlayers(data.players);
+          data.players.forEach(p=>playerTeams[p.name]=p.team);
+          break;
+        case 'LOGS':
+          logsData = groupLogsByGame(data.logs);
+          updateTabsIfNeeded();
+          renderGameSection(currentTab || Object.keys(logsData)[0]);
+          break;
+      }
+    });
+
+    // =======================================================
+    // LOG GROUPING / SCORING
+    // =======================================================
+    function groupLogsByGame(allLogs){
+      const grouped={}, order=[];
+      let current=null;
+      allLogs.forEach(e=>{
+        if(e.game){ current=e.game; if(!grouped[current]){grouped[current]=[]; order.push(current);} }
+        else if(current && !e.round){ grouped[current].push(e); }
+      });
+      const result={}; order.forEach(g=>result[g]=grouped[g]);
+      return result;
+    }
+
+    function computeScoresForGame(code){
+      const scores={};
+      const logs=logsData[code]||[];
+      logs.forEach(l=>{
+        if(!l.player || l.player==='SYSTEM') return;
+        const pts=parseFloat(l.points||l.score||0);
+        if(isNaN(pts)) return;
+        scores[l.player]=(scores[l.player]||0)+pts;
+      });
+      return scores;
+    }
+
+    function computeTotalTeamScores(){
+      const teamTotals={};
+      Object.keys(logsData).forEach(game=>{
+        const gameScores=computeScoresForGame(game);
+        for(const [player,pts] of Object.entries(gameScores)){
+          const team=playerTeams[player]||'Unknown';
+          teamTotals[team]=(teamTotals[team]||0)+pts;
+        }
+      });
+      return teamTotals;
+    }
+
+    function makePlayersCollapsible(){
+      const section = document.querySelector('#playersList');
+      const parent = section.parentElement;
+      let btn = parent.querySelector('#togglePlayers');
+      if (!btn){
+        btn = document.createElement('button');
+        btn.id = 'togglePlayers';
+        btn.className = 'mt-3 w-full bg-gray-700 hover:bg-gray-600 text-gray-100 text-sm font-semibold py-1.5 rounded-lg';
+        btn.textContent = 'Show More';
+        btn.onclick = ()=>{
+          section.classList.toggle('collapsed');
+          btn.textContent = section.classList.contains('collapsed') ? 'Show More' : 'Show Less';
+        };
+        parent.appendChild(btn);
+      }
+      section.classList.add('collapsed');
+    }
+
+    // =======================================================
+    // PLAYERS
+    // =======================================================
+    function renderPlayers(players){
+      const list=document.getElementById('playersList');
+      const count=document.getElementById('playerCount');
+      list.innerHTML='';
+      count.textContent=`${players.length} Online`;
+      players.forEach(p=>{
+        const team=p.team||'No Team';
+        const color=getTeamColor(team);
+        const face=`https://minotar.net/helm/${encodeURIComponent(p.name)}/24.png`;
+        const li=document.createElement('li');
+        li.className=`${color} p-2 rounded-lg flex items-center space-x-2 shadow hover:shadow-md transition-all duration-200 text-sm`;
+        li.innerHTML=`
+          <img src="${face}" alt="${p.name}" class="w-6 h-6 rounded-md border border-gray-600">
+          <div class="flex justify-between w-full">
+            <span class="font-medium truncate">${p.name}</span>
+            <span class="text-xs text-gray-300">${team}</span>
+          </div>`;
+        list.appendChild(li);
+      });
+      makePlayersCollapsible();
+    }
+
+    // =======================================================
+    // TABS
+    // =======================================================
+    function updateTabsIfNeeded(){
+      const tabList=document.getElementById('tabList');
+      const gameCodes=Object.keys(logsData);
+      const existing=Array.from(tabList.querySelectorAll('button')).map(b=>b.dataset.code);
+      let newest=null;
+      gameCodes.forEach(code=>{
+        if(!existing.includes(code)){
+          const b=document.createElement('button');
+          b.dataset.code=code;
+          b.className='px-4 py-2 rounded-t-lg font-semibold bg-gray-700 hover:bg-gray-600';
+          b.textContent=code.toUpperCase();
+          b.onclick=()=>activateTab(code);
+          tabList.appendChild(b);
+          newest=code;
+        }
+      });
+      if(!existing.includes('total')){
+        const total=document.createElement('button');
+        total.dataset.code='total';
+        total.className='px-4 py-2 rounded-t-lg font-semibold bg-gray-700 hover:bg-gray-600';
+        total.textContent='Total Scores';
+        total.onclick=()=>activateTab('total');
+        tabList.appendChild(total);
+      }
+      currentTab=newest||currentTab||gameCodes[0]||'total';
+      highlightActiveTab();
+    }
+
+    function highlightActiveTab(){
+      const buttons=document.querySelectorAll('#tabList button');
+      buttons.forEach(b=>{
+        b.className=(b.dataset.code===currentTab)
+          ?'px-4 py-2 rounded-t-lg font-semibold bg-gray-800 text-yellow-300'
+          :'px-4 py-2 rounded-t-lg font-semibold bg-gray-700 hover:bg-gray-600';
+      });
+    }
+    function activateTab(code){ currentTab=code; highlightActiveTab(); renderGameSection(code); }
+
+    // =======================================================
+    // GAME SECTIONS
+    // =======================================================
+    function renderGameSection(code){
+      const tabContent=document.getElementById('tabContent');
+      tabContent.innerHTML='';
+      const section=document.createElement('section');
+      section.className='space-y-6';
+
+      const scoreBox=document.createElement('div');
+      scoreBox.className='bg-gray-800 p-4 rounded-2xl border border-gray-700 shadow-xl';
+      if(code==='total') renderTotalScores(scoreBox); else renderGameScores(code,scoreBox);
+      section.appendChild(scoreBox);
+
+      if(code!=='total'){
+        const logsBox=document.createElement('div');
+        logsBox.className='bg-gray-800 p-4 rounded-2xl border border-gray-700 shadow-xl';
+        logsBox.innerHTML=`<h3 class='text-xl font-bold mb-2 border-b border-gray-600 pb-1'>Game Logs</h3>`;
+        const list=document.createElement('ul');
+        list.className='space-y-2 text-sm max-h-96 overflow-y-auto p-1 border border-gray-700 rounded-xl bg-gray-900/30';
+        (logsData[code]||[]).forEach(e=>addLog(e,list));
+        logsBox.appendChild(list);
+        section.appendChild(logsBox);
+      }
+      tabContent.appendChild(section);
+    }
+
+    // =======================================================
+    // RENDERERS
+    // =======================================================
+    function renderGameScores(code,container){
+      const scores=computeScoresForGame(code);
+      const sorted=Object.entries(scores).sort((a,b)=>b[1]-a[1]);
+
+      const firstLog = (logsData[code]||[]).find(l=>l.kill_multi||l.score_multi);
+      const km = firstLog?.kill_multi ? `Kills ×${firstLog.kill_multi}` : '';
+      const sm = firstLog?.score_multi ? `Score ×${firstLog.score_multi}` : '';
+      const multi = km || sm ? ` <span class='text-sm text-gray-400 ml-2'>(${[km,sm].filter(Boolean).join(', ')})</span>` : '';
+
+      container.innerHTML=`<h3 class='text-xl font-bold mb-3 border-b border-gray-600 pb-1'>Game Scores${multi}</h3>`;
+      sorted.forEach(([player,pts],i)=>{
+        const team=playerTeams[player]||'Unknown';
+        const bg=getTeamColor(team);
+        const glow=i===0?'ring-2 ring-yellow-400':i===1?'ring-2 ring-gray-400':i===2?'ring-2 ring-amber-700':'';
+        const face=`https://minotar.net/helm/${encodeURIComponent(player)}/32.png`;
+        const div=document.createElement('div');
+        div.className=`${bg} ${glow} p-3 rounded-xl flex items-center space-x-3`;
+        div.innerHTML=`
+          <img src="${face}" class="w-8 h-8 rounded-md border border-gray-600">
+          <span class='font-semibold text-lg flex-1'>#${i+1} ${player}</span>
+          <span class='text-yellow-300 font-bold text-xl'>${pts.toFixed(1)}</span>`;
+        container.appendChild(div);
+      });
+    }
+
+    function renderTotalScores(container){
+      const teamTotals=computeTotalTeamScores();
+      const sorted=Object.entries(teamTotals).sort((a,b)=>b[1]-a[1]);
+      container.innerHTML=`<h3 class='text-xl font-bold mb-3 border-b border-gray-600 pb-1'>Team Scores</h3>`;
+      sorted.forEach(([team,pts],i)=>{
+        const tc=getTeamColor(team);
+        const glow=i===0?'ring-2 ring-yellow-400':'';
+        const div=document.createElement('div');
+        div.className=`${tc} ${glow} p-4 rounded-xl flex justify-between items-center`;
+        div.innerHTML=`<span class='font-bold text-xl'>#${i+1} ${team}</span><span class='text-yellow-300 text-2xl font-bold'>${pts.toFixed(1)}</span>`;
+        container.appendChild(div);
+      });
+    }
+
+    function addLog(entry,list){
+      const li=document.createElement('li');
+      li.className='bg-gray-700 p-2 rounded-xl flex flex-wrap justify-between items-center animate-fadeIn';
+      if (entry.action === 'kill') {
+        li.innerHTML=`
+        <span class="text-gray-400 text-xs mr-2">${entry.timestamp}</span>
+        <span><span class="font-semibold ${getTeamTextColor(playerTeams[entry.player])}">${entry.player}</span> killed <span class="font-semibold ${getTeamTextColor(playerTeams[entry.died])}">${entry.died}</span>.</span>
+        ${entry.points||entry.score?`<span class="text-green-400 font-bold ml-auto">+${entry.points||entry.score}</span>`:''}`;
+      } else {
+        li.innerHTML=`
+        <span class="text-gray-400 text-xs mr-2">${entry.timestamp}</span>
+        <span><span class="font-semibold ${getTeamTextColor(playerTeams[entry.player])}">${entry.player}</span> ${entry.action === 'bb_win' ? 'won a round of Battle Box!' : entry.action === 'placement' ? 'placed ' + entry.placement + '/24.' : entry.action}</span>
+        ${entry.points||entry.score?`<span class="text-green-400 font-bold ml-auto">+${entry.points||entry.score}</span>`:''}`;
+      }
+      list.appendChild(li);
+    }
+
+    // =======================================================
+    // HELPERS
+    // =======================================================
+    function getTeamColor(t) {
+  const c = {
+    Crimson: 'bg-red-700',
+    Bronze: 'bg-yellow-800',
+    Golden: 'bg-yellow-500',
+    Lime: 'bg-lime-600',
+    Green: 'bg-green-700',
+    Blue: 'bg-blue-700',
+    Violet: 'bg-purple-700',
+    Pink: 'bg-pink-600',
+    Unknown: 'bg-gray-700',
+    'No Team': 'bg-gray-700'
+  };
+  return c[t] || 'bg-gray-700';
+}
+
+function getTeamTextColor(t) {
+  const c = {
+    Crimson: 'text-red-500',
+    Bronze: 'text-yellow-700',
+    Golden: 'text-yellow-400',
+    Lime: 'text-lime-500',
+    Green: 'text-green-500',
+    Blue: 'text-blue-500',
+    Violet: 'text-purple-500',
+    Pink: 'text-pink-400',
+    Unknown: 'text-white',
+    'No Team': 'text-white'
+  };
+  return c[t] || 'text-white';
+}
+  </script>
+</body>
+</html>
